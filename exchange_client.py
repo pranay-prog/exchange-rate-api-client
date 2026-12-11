@@ -18,13 +18,16 @@ class ApiClientError(Exception):
     """The ONE error type callers need to catch. Always has a readable message."""
 
 
-class ExchangeRateClient:
+class ApiClient:
+    """Client for exchangerate.host. Every public method returns plain Python data."""
+
     BASE_URL = "https://api.exchangerate.host"
 
     # Errors worth retrying: they are usually temporary.
     RETRYABLE_STATUS = {500, 502, 503, 504}
 
-    def __init__(self, api_key=None, timeout=10, max_retries=2, retry_delay=1.0):
+    def __init__(self, api_key=None, timeout=10, max_retries=2, retry_delay=1.0,
+                 min_interval=1.5):
         # Prefer an explicit key; otherwise read it from the .env file / environment.
         load_dotenv()
         self.api_key = api_key or os.getenv("EXCHANGERATE_API_KEY")
@@ -35,6 +38,10 @@ class ExchangeRateClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self.retry_delay = retry_delay
+        # The free plan allows 1 request per short window (~1.5s in practice).
+        # We space our calls out ourselves (throttling) so we normally never get a 429.
+        self.min_interval = min_interval
+        self._last_request_at = 0.0
         # A Session reuses the same connection for every call: faster than requests.get().
         self.session = requests.Session()
 
@@ -121,6 +128,8 @@ class ExchangeRateClient:
             if attempt > 0:
                 time.sleep(self.retry_delay * attempt)  # 1s, then 2s: a gentle backoff
 
+            self._wait_for_rate_limit()
+
             # 1) Network-level problems
             try:
                 response = self.session.get(url, params=params, timeout=self.timeout)
@@ -138,12 +147,14 @@ class ExchangeRateClient:
                 last_problem = f"server error (HTTP {response.status_code})"
                 continue
 
-            # 2b) HTTP 429 = "too many requests". The free plan allows roughly
-            #     1 call per second, so waiting a moment and trying again works.
+            # 2b) HTTP 429 = "too many requests". The free plan allows 1 call per
+            #     short window. The API tells us when the window resets
+            #     (x-rate-limit-reset header), so we wait exactly that long, then retry.
             #     (If you've used your whole MONTHLY quota, retries fail too and
-            #     you get the readable error below.)
+            #     you get a readable error at the end.)
             if response.status_code == 429:
                 last_problem = "rate limited (HTTP 429): too many requests, slow down"
+                time.sleep(self._seconds_until_reset(response))
                 continue
 
             # 3) The body should be JSON. If not, something is badly wrong.
@@ -164,6 +175,23 @@ class ExchangeRateClient:
         raise ApiClientError(
             f"/{endpoint} failed after {self.max_retries + 1} attempts: {last_problem}."
         )
+
+    @staticmethod
+    def _seconds_until_reset(response, max_wait=10.0):
+        """Read the x-rate-limit-reset header (a Unix time) and return how long to wait."""
+        try:
+            reset_at = float(response.headers.get("x-rate-limit-reset"))
+        except (TypeError, ValueError):
+            return 1.0  # header missing or odd: fall back to a short pause
+        # +0.5s safety margin; never wait longer than max_wait.
+        return min(max(reset_at - time.time(), 0) + 0.5, max_wait)
+
+    def _wait_for_rate_limit(self):
+        """Sleep just long enough that calls are at least `min_interval` seconds apart."""
+        elapsed = time.monotonic() - self._last_request_at
+        if elapsed < self.min_interval:
+            time.sleep(self.min_interval - elapsed)
+        self._last_request_at = time.monotonic()
 
     @staticmethod
     def _describe_error(endpoint, status, data):
@@ -199,3 +227,9 @@ class ExchangeRateClient:
     def _strip_prefix(base, quotes):
         """The API returns {"USDINR": 83.2}; callers want {"INR": 83.2}."""
         return {pair[len(base):]: float(rate) for pair, rate in quotes.items()}
+
+
+# Friendlier, more specific name for the same class. Both work:
+#   from exchange_client import ApiClient
+#   from exchange_client import ExchangeRateClient
+ExchangeRateClient = ApiClient

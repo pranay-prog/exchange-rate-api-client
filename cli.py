@@ -12,7 +12,7 @@ Usage:
 import sys
 from datetime import datetime
 
-from exchange_client import ApiClientError, ExchangeRateClient
+from exchange_client import ApiClientError, ApiClient
 
 
 def show_rates(data):
@@ -39,10 +39,10 @@ def demo(client):
 def fail_cases():
     """Every case should print a readable ApiClientError, never a traceback."""
     cases = [
-        ("bad currency code (caught locally)", lambda: ExchangeRateClient().convert("USD", "XX1", 10)),
-        ("unknown currency (caught by API)", lambda: ExchangeRateClient().convert("USD", "ZZZ", 10)),
-        ("bad date", lambda: ExchangeRateClient().get_historical_rates("15-01-2024")),
-        ("bad API key", lambda: ExchangeRateClient(api_key="not-a-real-key").get_live_rates()),
+        ("bad currency code (caught locally)", lambda: ApiClient().convert("USD", "XX1", 10)),
+        ("unknown currency (caught by API)", lambda: ApiClient().convert("USD", "ZZZ", 10)),
+        ("bad date", lambda: ApiClient().get_historical_rates("15-01-2024")),
+        ("bad API key", lambda: ApiClient(api_key="not-a-real-key").get_live_rates()),
     ]
     for label, call in cases:
         try:
@@ -63,7 +63,7 @@ def main(argv):
             fail_cases()
             return 0
 
-        client = ExchangeRateClient()
+        client = ApiClient()
         if command == "demo":
             demo(client)
         elif command == "rates":
